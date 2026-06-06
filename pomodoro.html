@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>番茄钟</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex; justify-content: center; align-items: center;
+    min-height: 100vh;
+    background: #1a1a2e;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .container {
+    text-align: center;
+    background: #16213e;
+    border-radius: 24px;
+    padding: 48px 40px;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.4);
+    width: 420px;
+  }
+  .tabs {
+    display: flex; gap: 8px; margin-bottom: 36px;
+    background: #0f3460; border-radius: 12px; padding: 6px;
+  }
+  .tab {
+    flex: 1; padding: 10px 0; border: none; border-radius: 8px;
+    cursor: pointer; font-size: 14px; font-weight: 500;
+    background: transparent; color: #a0a0b0;
+    transition: all 0.2s;
+  }
+  .tab.active { background: #e94560; color: #fff; }
+  .tab:hover:not(.active) { color: #d0d0e0; }
+  .timer-ring {
+    position: relative; width: 280px; height: 280px; margin: 0 auto 32px;
+  }
+  .timer-ring svg { transform: rotate(-90deg); }
+  .ring-bg { fill: none; stroke: #0f3460; stroke-width: 10; }
+  .ring-progress {
+    fill: none; stroke: #e94560; stroke-width: 10; stroke-linecap: round;
+    transition: stroke-dashoffset 0.3s linear;
+  }
+  .timer-text {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    font-size: 64px; font-weight: 300; color: #fff; letter-spacing: 2px;
+  }
+  .timer-text.break { color: #4ecca3; }
+  .session-label {
+    font-size: 14px; color: #a0a0b0; margin-top: -16px; margin-bottom: 24px;
+  }
+  .controls { display: flex; gap: 16px; justify-content: center; }
+  .btn {
+    width: 56px; height: 56px; border-radius: 50%; border: none;
+    cursor: pointer; font-size: 18px; transition: all 0.2s;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .btn-play {
+    background: #e94560; color: #fff; width: 72px; height: 72px; font-size: 22px;
+  }
+  .btn-play:hover { background: #d63850; transform: scale(1.05); }
+  .btn-play.running { background: #4ecca3; }
+  .btn-play.running:hover { background: #3db88d; }
+  .btn-secondary {
+    background: #0f3460; color: #a0a0b0; font-size: 16px;
+  }
+  .btn-secondary:hover { background: #1a4a7a; color: #fff; }
+  .stats {
+    margin-top: 28px; font-size: 15px; color: #a0a0b0;
+  }
+  .stats span { color: #e94560; font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="tabs">
+    <button class="tab active" data-mode="pomodoro">番茄</button>
+    <button class="tab" data-mode="shortBreak">短休息</button>
+    <button class="tab" data-mode="longBreak">长休息</button>
+  </div>
+
+  <div class="timer-ring">
+    <svg width="280" height="280" viewBox="0 0 280 280">
+      <circle class="ring-bg" cx="140" cy="140" r="125"/>
+      <circle class="ring-progress" cx="140" cy="140" r="125"
+              stroke-dasharray="785.4" stroke-dashoffset="0"/>
+    </svg>
+    <div class="timer-text" id="timer">25:00</div>
+  </div>
+
+  <div class="session-label" id="label">工作时间</div>
+
+  <div class="controls">
+    <button class="btn btn-secondary" id="btnReset" title="重置">&#x21BA;</button>
+    <button class="btn btn-play" id="btnPlay" title="开始">&#x25B6;</button>
+    <button class="btn btn-secondary" id="btnSkip" title="跳过">&#x23ED;</button>
+  </div>
+
+  <div class="stats">
+    已完成 <span id="count">0</span> 个番茄
+  </div>
+</div>
+
+<audio id="alarm" preload="auto"></audio>
+
+<script>
+const CIRCUMFERENCE = 2 * Math.PI * 125; // ~785.4
+
+const DURATIONS = {
+  pomodoro: 25 * 60,
+  shortBreak: 5 * 60,
+  longBreak: 15 * 60
+};
+
+const LABELS = {
+  pomodoro: '工作时间',
+  shortBreak: '休息时间',
+  longBreak: '长休息时间'
+};
+
+let mode = 'pomodoro';
+let timeLeft = DURATIONS.pomodoro;
+let totalTime = DURATIONS.pomodoro;
+let intervalId = null;
+let pomodoroCount = parseInt(localStorage.getItem('pomodoroCount') || '0');
+
+const timerEl = document.getElementById('timer');
+const labelEl = document.getElementById('label');
+const countEl = document.getElementById('count');
+const btnPlay = document.getElementById('btnPlay');
+const ringProgress = document.querySelector('.ring-progress');
+const alarm = document.getElementById('alarm');
+const tabs = document.querySelectorAll('.tab');
+
+countEl.textContent = pomodoroCount;
+
+function initAlarm() {
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const sr = ctx.sampleRate;
+  const duration = 0.8;
+  const length = sr * duration;
+  const buffer = ctx.createBuffer(1, length, sr);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < length; i++) {
+    const t = i / sr;
+    data[i] = Math.sin(2 * Math.PI * 880 * t) * Math.exp(-t * 4) * 0.4
+            + Math.sin(2 * Math.PI * 1100 * t) * Math.exp(-t * 5) * 0.2;
+  }
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  source.connect(ctx.destination);
+  return () => { const s = ctx.createBufferSource(); s.buffer = buffer; s.connect(ctx.destination); s.start(); };
+}
+
+let playAlarm = null;
+document.addEventListener('click', function init() {
+  if (!playAlarm) playAlarm = initAlarm();
+}, { once: true });
+
+function fmt(seconds) {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function updateDisplay() {
+  timerEl.textContent = fmt(timeLeft);
+  const offset = CIRCUMFERENCE * (1 - timeLeft / totalTime);
+  ringProgress.style.strokeDashoffset = offset;
+}
+
+function tick() {
+  timeLeft--;
+  updateDisplay();
+  if (timeLeft <= 0) {
+    stop();
+    if (playAlarm) playAlarm();
+    if (mode === 'pomodoro') {
+      pomodoroCount++;
+      localStorage.setItem('pomodoroCount', pomodoroCount);
+      countEl.textContent = pomodoroCount;
+    }
+    notify();
+  }
+}
+
+function stop() {
+  clearInterval(intervalId);
+  intervalId = null;
+  btnPlay.innerHTML = '&#x25B6;';
+  btnPlay.classList.remove('running');
+}
+
+function start() {
+  if (intervalId) return;
+  if (!playAlarm) playAlarm = initAlarm();
+  intervalId = setInterval(tick, 1000);
+  btnPlay.innerHTML = '&#x23F8;';
+  btnPlay.classList.add('running');
+}
+
+function reset() {
+  stop();
+  timeLeft = DURATIONS[mode];
+  totalTime = DURATIONS[mode];
+  ringProgress.style.strokeDashoffset = '0';
+  timerEl.classList.remove('break');
+  if (mode !== 'pomodoro') timerEl.classList.add('break');
+  else timerEl.classList.remove('break');
+  updateDisplay();
+}
+
+function switchMode(newMode) {
+  mode = newMode;
+  tabs.forEach(t => t.classList.toggle('active', t.dataset.mode === mode));
+  labelEl.textContent = LABELS[mode];
+  if (mode !== 'pomodoro') {
+    timerEl.classList.add('break');
+    ringProgress.style.stroke = '#4ecca3';
+  } else {
+    timerEl.classList.remove('break');
+    ringProgress.style.stroke = '#e94560';
+  }
+  reset();
+}
+
+function skip() {
+  stop();
+  timeLeft = 0;
+  updateDisplay();
+  if (playAlarm) playAlarm();
+  if (mode === 'pomodoro') {
+    pomodoroCount++;
+    localStorage.setItem('pomodoroCount', pomodoroCount);
+    countEl.textContent = pomodoroCount;
+  }
+  notify();
+}
+
+function notify() {
+  if ('Notification' in window && Notification.permission === 'granted') {
+    const msg = mode === 'pomodoro' ? '番茄时间结束！休息一下吧。' : '休息结束！开始新的番茄吧。';
+    new Notification('番茄钟', { body: msg });
+  }
+  reset();
+}
+
+tabs.forEach(t => t.addEventListener('click', () => switchMode(t.dataset.mode)));
+btnPlay.addEventListener('click', () => intervalId ? stop() : start());
+document.getElementById('btnReset').addEventListener('click', reset);
+document.getElementById('btnSkip').addEventListener('click', skip);
+
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); intervalId ? stop() : start(); }
+  if (e.code === 'KeyR') reset();
+  if (e.code === 'Digit1') switchMode('pomodoro');
+  if (e.code === 'Digit2') switchMode('shortBreak');
+  if (e.code === 'Digit3') switchMode('longBreak');
+});
+
+if (Notification.permission === 'default') {
+  Notification.requestPermission();
+}
+
+updateDisplay();
+</script>
+</body>
+</html>
